@@ -226,6 +226,7 @@ class DiceLoss(nn.Module):
 
 
 BOUNDARY_DT_MODES = ("sym_bce", "karimi_mse", "karimi_qlog", "karimi_fp_qlog", "fp_bce", "hybrid_karimi_farfp")
+MOD_CONTRAST_MODES = ("legacy_supcon", "proto_phys_v2")
 
 
 def _octagonal_outside_dist(
@@ -316,6 +317,7 @@ class SegmentationLoss(nn.Module):
         empty_slice_fp_weight=0.0,
         mod_aux_weight=0.0,
         mod_contrast_weight=0.0,
+        mod_contrast_mode="legacy_supcon",
         dice_class_weights=None,
         ce_class_weights=None,
         pathology_reduction="positive",
@@ -330,6 +332,8 @@ class SegmentationLoss(nn.Module):
             raise ValueError("pathology_reduction must be positive or sample")
         if boundary_dt_mode not in BOUNDARY_DT_MODES:
             raise ValueError(f"boundary_dt_mode must be one of {BOUNDARY_DT_MODES}")
+        if mod_contrast_mode not in MOD_CONTRAST_MODES:
+            raise ValueError(f"mod_contrast_mode must be one of {MOD_CONTRAST_MODES}")
         if not isinstance(boundary_dt_max_steps, int) or boundary_dt_max_steps < 1:
             raise ValueError("boundary_dt_max_steps must be a positive integer")
         if not math.isfinite(ring_tversky_beta) or not 0.0 < ring_tversky_beta < 1.0:
@@ -416,6 +420,7 @@ class SegmentationLoss(nn.Module):
         self.empty_slice_fp_weight = float(empty_slice_fp_weight)
         self.mod_aux_weight = float(mod_aux_weight)
         self.mod_contrast_weight = float(mod_contrast_weight)
+        self.mod_contrast_mode = str(mod_contrast_mode)
         self.dice_class_weights = dice_class_weights
         self.ce_class_weights = ce_class_weights
         self.masked_negative_slices = masked_negative_slices
@@ -545,6 +550,99 @@ class SegmentationLoss(nn.Module):
                 mod_loss = mod_loss + self._supcon_loss(all_feats, all_lbls, temperature=0.07)
             total_mod_loss = total_mod_loss + mod_loss / len(n_view_list)
         return total_mod_loss / len(modality_specs)
+
+    @staticmethod
+    def _proto_nce_scale(
+        feat: torch.Tensor,
+        raw_masks: torch.Tensor,
+        protos: torch.Tensor,
+        temperature: float = 0.10,
+    ) -> torch.Tensor:
+        """100% GPU-vectorized, class-balanced prototype InfoNCE (zero torch.nonzero / zero CPU sync).
+
+        Args:
+            feat: Spatial embeddings of shape (B, D, H_s, W_s).
+            raw_masks: Mutually exclusive full-res binary masks (B, K, H, W) in {0, 1}.
+                       Pixels outside the valid region (e.g. background for intra-ring branches)
+                       have raw_masks.sum(dim=1) == 0 and are automatically excluded.
+            protos: Learnable class prototypes of shape (K, D).
+            temperature: Softmax temperature (default: 0.10).
+        """
+        _, _, hs, ws = feat.shape
+        k = protos.shape[0]
+        with torch.no_grad():
+            purity = F.adaptive_avg_pool2d(raw_masks.float(), (hs, ws))  # (B, K, hs, ws)
+            max_pur, cls_idx = purity.max(dim=1)  # (B, hs, ws)
+            # Require >= 0.75 block purity for majority reference class (0) and >= 0.50 for lesion classes
+            thresh = torch.where(cls_idx == 0, 0.75, 0.50)
+            valid = max_pur >= thresh  # (B, hs, ws)
+            valid_oh = (
+                F.one_hot(cls_idx, num_classes=k).permute(0, 3, 1, 2).float()
+                * valid.unsqueeze(1).float()
+            )  # (B, K, hs, ws)
+            cls_cnt = valid_oh.sum(dim=(0, 2, 3))  # (K,)
+            has_cls = (cls_cnt > 0).float()  # (K,)
+
+        z = F.normalize(feat.float(), p=2, dim=1, eps=1e-6)  # (B, D, hs, ws)
+        p = F.normalize(protos.float(), p=2, dim=1, eps=1e-6)  # (K, D)
+
+        # 1. Class-balanced pixel-to-prototype InfoNCE
+        logits_p = torch.einsum("bdhw,kd->bkhw", z, p) / temperature  # (B, K, hs, ws)
+        log_prob = F.log_softmax(logits_p, dim=1)
+        nll_per_cls = -(valid_oh * log_prob).sum(dim=(0, 2, 3)) / cls_cnt.clamp_min(1.0)
+        pixel_loss = (nll_per_cls * has_cls).sum() / has_cls.sum().clamp_min(1.0)
+
+        # 2. Batch-centroid-to-prototype InfoNCE (anchors prototypes & prevents collapse)
+        cls_sum = torch.einsum("bkhw,bdhw->kd", valid_oh, z)
+        cls_mean = F.normalize(cls_sum / cls_cnt.clamp_min(1.0).unsqueeze(1), p=2, dim=1, eps=1e-6)
+        logits_c = torch.matmul(cls_mean, p.T) / temperature  # (K, K)
+        cent_nll = -F.log_softmax(logits_c, dim=1).diagonal()
+        cent_loss = (cent_nll * has_cls).sum() / has_cls.sum().clamp_min(1.0)
+
+        zero_anchor = (feat.float().sum() + protos.float().sum()) * 0.0
+        return 0.5 * pixel_loss + 0.5 * cent_loss + zero_anchor
+
+    def _compute_proto_phys_v2_contrastive(
+        self,
+        mod_aux: dict,
+        target: torch.Tensor,
+    ) -> torch.Tensor:
+        """Vectorized physics-consistent prototype alignment across modalities and fused decoder.
+
+        Strictly respects CMR sequence physics:
+          - CINE:  {0} (bg) vs {1,2,3} (myocardial ring)
+          - PSIR:  {1,2} (nulled non-scar myo) vs {3} (hyper-enhanced scar) inside ring
+          - T2w:   {1} (normal myo) vs {2,3} (high-water AAR / edema-inclusive) inside ring
+          - Fused: {1} (normal myo) vs {2} (pure edema) vs {3} (scar) inside ring
+        """
+        t = target.long()
+        masks_cine = torch.stack((t == 0, t > 0), dim=1).float()
+        masks_psir = torch.stack(((t == 1) | (t == 2), t == 3), dim=1).float()
+        masks_t2w = torch.stack((t == 1, (t == 2) | (t == 3)), dim=1).float()
+        masks_fused = torch.stack((t == 1, t == 2, t == 3), dim=1).float()
+
+        branches = [
+            ("emb_cine", "protos_cine", masks_cine),
+            ("emb_psir", "protos_psir", masks_psir),
+            ("emb_t2w", "protos_t2w", masks_t2w),
+        ]
+        if "emb_fused" in mod_aux and "protos_fused" in mod_aux:
+            branches.append(("emb_fused", "protos_fused", masks_fused))
+
+        total = torch.tensor(0.0, device=target.device, dtype=torch.float32)
+        active_branches = 0
+        for emb_key, proto_key, masks in branches:
+            if emb_key not in mod_aux or proto_key not in mod_aux:
+                continue
+            embeds = mod_aux[emb_key]
+            protos_all = mod_aux[proto_key]
+            b_loss = sum(
+                self._proto_nce_scale(feat, masks, protos_all[s_idx], temperature=0.10)
+                for s_idx, feat in enumerate(embeds)
+            ) / max(len(embeds), 1)
+            total = total + b_loss
+            active_branches += 1
+        return total / max(active_branches, 1)
 
     def forward(self, output, target):
         mod_aux = None
@@ -992,7 +1090,10 @@ class SegmentationLoss(nn.Module):
             mod_aux_loss = torch.tensor(0.0, device=logits.device, dtype=torch.float32)
 
         if self.mod_contrast_weight > 0.0 and mod_aux is not None:
-            mod_contrast_loss = self._compute_modality_contrastive(mod_aux, target)
+            if self.mod_contrast_mode == "proto_phys_v2":
+                mod_contrast_loss = self._compute_proto_phys_v2_contrastive(mod_aux, target)
+            else:
+                mod_contrast_loss = self._compute_modality_contrastive(mod_aux, target)
         else:
             mod_contrast_loss = torch.tensor(0.0, device=logits.device, dtype=torch.float32)
 
@@ -1041,6 +1142,7 @@ __all__ = [
     "MaskedSliceDiceLoss",
     "BatchSoftDiceLoss",
     "BOUNDARY_DT_MODES",
+    "MOD_CONTRAST_MODES",
     "validate_microlesion_resolution",
     "LOSS_PROTOCOL_VERSION",
 ]

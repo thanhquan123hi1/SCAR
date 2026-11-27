@@ -260,6 +260,10 @@ MODALITY_ALIASES: dict[str | int, str] = {
     2: "t2w",
 }
 
+SHARED_ENCODER = "shared"
+SPLIT_EARLY_ENCODER = "split_early"
+ENCODER_MODES = (SHARED_ENCODER, SPLIT_EARLY_ENCODER)
+
 
 def normalize_modality(modality: str | int) -> str:
     """Normalize modality names and indices to standard keys: 'cine', 'psir', 't2w'."""
@@ -565,6 +569,283 @@ class SharedResNetV2(nn.Module):
             self.load_from(weights_path_or_dict)
 
 
+class SplitEarlySharedDeepResNetV2(nn.Module):
+    """Split-Early + Full-Res Stem + Shared-Deep ResNetV2-50 backbone (Direction A / SplitA).
+
+    Eliminates early cross-modality representation interference while keeping deep semantic
+    parameters regularized on small-cohort CMR benchmarks:
+      1. Full-Resolution 128x128 Stems (3 independent branches): preserves 1mm boundary cues
+         via two 3x3 Conv + GroupNorm + ReLU layers per modality (skip3 @ H x W).
+      2. Split Early ResNetV2 Branches (3 independent branches): each modality ('cine', 'psir', 't2w')
+         has its own 7x7 stride-2 stem (skip2 @ H/2), block1 (skip1 @ H/4), and block2 (skip0 @ H/8),
+         all initialized directly from ImageNet-21k R50-ViT-B_16.npz weights.
+      3. Shared Deep Semantic Trunk (1 shared block3 + FiLM3): shares the 9-unit 1024-ch bottleneck
+         stage (~10.46M params @ H/16) with modality-specific FiLM modulation.
+    """
+
+    def __init__(
+        self,
+        config: Any = None,
+        block_units: tuple[int, int, int] | None = None,
+        width_factor: float | None = None,
+        gradient_checkpointing: bool = False,
+        modalities: tuple[str, ...] = ("cine", "psir", "t2w"),
+        use_film: bool = True,
+    ):
+        super().__init__()
+        if config is not None:
+            if isinstance(config, (tuple, list)) and len(config) == 3 and all(isinstance(x, int) for x in config):
+                block_units = config
+            elif hasattr(config, "resnet"):
+                resnet_cfg = config.resnet
+                if hasattr(resnet_cfg, "num_layers"):
+                    block_units = resnet_cfg.num_layers
+                elif isinstance(resnet_cfg, dict) and "num_layers" in resnet_cfg:
+                    block_units = resnet_cfg["num_layers"]
+                if hasattr(resnet_cfg, "width_factor"):
+                    width_factor = resnet_cfg.width_factor
+                elif isinstance(resnet_cfg, dict) and "width_factor" in resnet_cfg:
+                    width_factor = resnet_cfg["width_factor"]
+                gradient_checkpointing = getattr(config, "gradient_checkpointing", gradient_checkpointing)
+                use_film = getattr(config, "use_film", use_film)
+            elif isinstance(config, dict) and "resnet" in config:
+                resnet_cfg = config["resnet"]
+                block_units = resnet_cfg.get("num_layers", block_units)
+                width_factor = resnet_cfg.get("width_factor", width_factor)
+                gradient_checkpointing = config.get("gradient_checkpointing", gradient_checkpointing)
+                use_film = config.get("use_film", use_film)
+
+        if block_units is None:
+            block_units = (3, 4, 9)
+        if width_factor is None:
+            width_factor = 1.0
+
+        width = int(64 * width_factor)
+        if width <= 0 or width % 32:
+            raise ValueError("ResNet width must be a positive multiple of 32 for GroupNorm")
+        if len(block_units) != 3 or any(n < 1 or int(n) != n for n in block_units):
+            raise ValueError("ResNet requires three positive integer block counts")
+
+        self.width = width
+        self.fullres_skip_channels = max(width // 2, 16)
+        self.gradient_checkpointing = gradient_checkpointing
+        self.modalities = tuple(modalities)
+        self.use_film = bool(use_film)
+
+        s3_ch = self.fullres_skip_channels
+        gn_s3 = min(8, s3_ch)
+        num_gn_groups = min(32, width)
+
+        def _make_stem128() -> nn.Sequential:
+            return nn.Sequential(OrderedDict([
+                ("conv1", nn.Conv2d(1, s3_ch, kernel_size=3, stride=1, padding=1, bias=False)),
+                ("gn1", nn.GroupNorm(gn_s3, s3_ch, eps=1e-6)),
+                ("relu1", nn.ReLU(inplace=True)),
+                ("conv2", nn.Conv2d(s3_ch, s3_ch, kernel_size=3, stride=1, padding=1, bias=False)),
+                ("gn2", nn.GroupNorm(gn_s3, s3_ch, eps=1e-6)),
+                ("relu2", nn.ReLU(inplace=True)),
+            ]))
+
+        def _make_stem64() -> nn.Sequential:
+            return nn.Sequential(OrderedDict([
+                ("conv", StdConv2d(1, width, kernel_size=7, stride=2, bias=False, padding=3)),
+                ("gn", nn.GroupNorm(num_gn_groups, width, eps=1e-6)),
+                ("relu", nn.ReLU(inplace=True)),
+            ]))
+
+        def _make_early_branch() -> nn.ModuleDict:
+            return nn.ModuleDict({
+                "block1": nn.Sequential(OrderedDict(
+                    [("unit1", PreActBottleneck(cin=width, cout=width * 4, cmid=width))] +
+                    [(f"unit{i:d}", PreActBottleneck(cin=width * 4, cout=width * 4, cmid=width))
+                     for i in range(2, block_units[0] + 1)],
+                )),
+                "block2": nn.Sequential(OrderedDict(
+                    [("unit1", PreActBottleneck(cin=width * 4, cout=width * 8, cmid=width * 2, stride=2))] +
+                    [(f"unit{i:d}", PreActBottleneck(cin=width * 8, cout=width * 8, cmid=width * 2))
+                     for i in range(2, block_units[1] + 1)],
+                )),
+            })
+
+        # 1. Full-resolution 128x128 modality stems (skip3 @ H x W)
+        self.stem128_cine = _make_stem128()
+        self.stem128_psir = _make_stem128()
+        self.stem128_t2w = _make_stem128()
+        self.stems128 = nn.ModuleDict({
+            "cine": self.stem128_cine,
+            "psir": self.stem128_psir,
+            "t2w": self.stem128_t2w,
+        })
+
+        # 2. Independent 7x7 stride-2 stems (skip2 @ H/2 x W/2)
+        self.stem_cine = _make_stem64()
+        self.stem_psir = _make_stem64()
+        self.stem_t2w = _make_stem64()
+        self.stems = nn.ModuleDict({
+            "cine": self.stem_cine,
+            "psir": self.stem_psir,
+            "t2w": self.stem_t2w,
+        })
+
+        # 3. Independent early stages block1 (H/4) & block2 (H/8) per modality
+        self.early_cine = _make_early_branch()
+        self.early_psir = _make_early_branch()
+        self.early_t2w = _make_early_branch()
+        self.early_trunks = nn.ModuleDict({
+            "cine": self.early_cine,
+            "psir": self.early_psir,
+            "t2w": self.early_t2w,
+        })
+
+        # 4. Shared max-pool + deep semantic stage block3 (H/16) + FiLM3
+        self.pool = nn.MaxPool2d(kernel_size=3, stride=2, padding=0)
+        self.block3 = nn.Sequential(OrderedDict(
+            [("unit1", PreActBottleneck(cin=width * 8, cout=width * 16, cmid=width * 4, stride=2))] +
+            [(f"unit{i:d}", PreActBottleneck(cin=width * 16, cout=width * 16, cmid=width * 4))
+             for i in range(2, block_units[2] + 1)],
+        ))
+        self.film3 = FiLMAdapter(width * 16, modalities=self.modalities) if self.use_film else None
+
+    def _resolve_mod(self, modality_name: str | int) -> str:
+        mod = normalize_modality(modality_name)
+        return mod if mod in self.stems else "cine"
+
+    def _run_block(self, block, x):
+        if self.gradient_checkpointing and self.training and torch.is_grad_enabled():
+            return checkpoint(block, x, use_reentrant=False)
+        return block(x)
+
+    def forward_modality(
+        self, x: torch.Tensor, modality_name: str | int = "cine"
+    ) -> tuple[torch.Tensor, list[torch.Tensor]]:
+        if x.ndim == 3:
+            x = x.unsqueeze(1)
+        elif x.shape[1] > 1:
+            x = x[:, :1, :, :]
+
+        height, width = x.shape[2:]
+        mod = self._resolve_mod(modality_name)
+
+        s3 = self.stems128[mod](x)
+        s2 = self.stems[mod](x)
+        early = self.early_trunks[mod]
+
+        h = self.pool(s2)
+        h = self._run_block(early["block1"], h)
+        target_h1, target_w1 = height // 4, width // 4
+        pad_h1, pad_w1 = target_h1 - h.shape[2], target_w1 - h.shape[3]
+        if not (0 <= pad_h1 < 3 and 0 <= pad_w1 < 3):
+            raise ValueError("Input dimensions are incompatible with the encoder skips")
+        s1 = F.pad(h, (0, pad_w1, 0, pad_h1))
+
+        h = self._run_block(early["block2"], h)
+        target_h0, target_w0 = height // 8, width // 8
+        pad_h0, pad_w0 = target_h0 - h.shape[2], target_w0 - h.shape[3]
+        if not (0 <= pad_h0 < 3 and 0 <= pad_w0 < 3):
+            raise ValueError("Input dimensions are incompatible with the encoder skips")
+        s0 = F.pad(h, (0, pad_w0, 0, pad_h0))
+
+        h = self._run_block(self.block3, h)
+        if self.film3 is not None:
+            h = self.film3(h, mod)
+
+        return h, [s0, s1, s2, s3]
+
+    def forward(
+        self, x: torch.Tensor, modality_name: str | int = "cine"
+    ) -> tuple[torch.Tensor, list[torch.Tensor]]:
+        return self.forward_modality(x, modality_name)
+
+    def forward_multimodal(
+        self, cine: torch.Tensor, psir: torch.Tensor, t2w: torch.Tensor
+    ) -> dict[str, tuple[torch.Tensor, list[torch.Tensor]]]:
+        return {
+            "cine": self.forward_modality(cine, "cine"),
+            "psir": self.forward_modality(psir, "psir"),
+            "t2w": self.forward_modality(t2w, "t2w"),
+        }
+
+    @staticmethod
+    def _iter_block_params(block_name: str, block: nn.Module):
+        for unit_name, unit in block.named_children():
+            prefix = f"{block_name}/{unit_name}"
+            for i in (1, 2, 3):
+                yield f"{prefix}/conv{i}/kernel", getattr(unit, f"conv{i}").weight, True
+                yield f"{prefix}/gn{i}/scale", getattr(unit, f"gn{i}").weight, False
+                yield f"{prefix}/gn{i}/bias", getattr(unit, f"gn{i}").bias, False
+            if hasattr(unit, "downsample"):
+                yield f"{prefix}/conv_proj/kernel", unit.downsample.weight, True
+                yield f"{prefix}/gn_proj/scale", unit.gn_proj.weight, False
+                yield f"{prefix}/gn_proj/bias", unit.gn_proj.bias, False
+
+    def _reference_pretrained_parameters(self):
+        yield from self._iter_block_params("block1", self.early_cine["block1"])
+        yield from self._iter_block_params("block2", self.early_cine["block2"])
+        yield from self._iter_block_params("block3", self.block3)
+
+    def validate_pretrained(self, weights):
+        """Check all required JAX trunk keys and shapes before modifying any branch."""
+        for key, parameter, is_conv in self._reference_pretrained_parameters():
+            actual_key = _find_key(weights, key)
+            if actual_key is None:
+                raise ValueError(f"Pretrained encoder is missing {key}")
+            tensor = np2th(weights[actual_key], conv=is_conv)
+            if not is_conv:
+                tensor = tensor.reshape(-1)
+            if tensor.shape != parameter.shape:
+                raise ValueError(
+                    f"Pretrained {key}: expected {tuple(parameter.shape)}, "
+                    f"got {tuple(tensor.shape)}"
+                )
+            if not torch.isfinite(tensor).all():
+                raise ValueError(f"Pretrained encoder contains non-finite values: {key}")
+
+    @torch.no_grad()
+    def load_from(self, weights):
+        """Load pretrained JAX TransUNet weights into all 3 early branches, stems, and shared block3."""
+        self.validate_pretrained(weights)
+        for early in (self.early_cine, self.early_psir, self.early_t2w):
+            for block_name in ("block1", "block2"):
+                for key, parameter, is_conv in self._iter_block_params(block_name, early[block_name]):
+                    actual_key = _find_key(weights, key)
+                    tensor = np2th(weights[actual_key], conv=is_conv)
+                    parameter.copy_(tensor if is_conv else tensor.reshape(-1))
+
+        for key, parameter, is_conv in self._iter_block_params("block3", self.block3):
+            actual_key = _find_key(weights, key)
+            tensor = np2th(weights[actual_key], conv=is_conv)
+            parameter.copy_(tensor if is_conv else tensor.reshape(-1))
+
+        root_key = _find_key(weights, "conv_root/kernel")
+        if root_key is not None:
+            w_root = np2th(weights[root_key], conv=True)
+            if w_root.ndim == 4 and w_root.shape[1] == 3:
+                w_stem = w_root.mean(dim=1, keepdim=True)
+                for stem in (self.stem_cine, self.stem_psir, self.stem_t2w):
+                    if stem.conv.weight.shape == w_stem.shape:
+                        stem.conv.weight.copy_(w_stem)
+
+        gn_scale_key = _find_key(weights, "gn_root/scale")
+        gn_bias_key = _find_key(weights, "gn_root/bias")
+        if gn_scale_key is not None and gn_bias_key is not None:
+            gn_scale = np2th(weights[gn_scale_key]).view(-1)
+            gn_bias = np2th(weights[gn_bias_key]).view(-1)
+            for stem in (self.stem_cine, self.stem_psir, self.stem_t2w):
+                if stem.gn.weight.shape == gn_scale.shape:
+                    stem.gn.weight.copy_(gn_scale)
+                    stem.gn.bias.copy_(gn_bias)
+
+    def load_from_transunet(self, weights_path_or_dict):
+        if isinstance(weights_path_or_dict, (str, Path)):
+            path = Path(weights_path_or_dict)
+            if not path.is_file():
+                raise FileNotFoundError(f"Encoder checkpoint does not exist: {path}")
+            with np.load(path, allow_pickle=False) as weights:
+                self.load_from(weights)
+        else:
+            self.load_from(weights_path_or_dict)
+
+
 __all__ = [
     "np2th",
     "StdConv2d",
@@ -574,6 +855,10 @@ __all__ = [
     "ResNetV2",
     "FiLMAdapter",
     "SharedResNetV2",
+    "SplitEarlySharedDeepResNetV2",
+    "SHARED_ENCODER",
+    "SPLIT_EARLY_ENCODER",
+    "ENCODER_MODES",
     "normalize_modality",
     "MODALITY_ALIASES",
 ]

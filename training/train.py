@@ -20,7 +20,7 @@ from training.config.config_utils import (
     resolve_training_list_dir,
 )
 from training.models import get_config, get_lightweight_config, model_architecture, model_from_config, validate_model_config
-from training.loss.losses import BOUNDARY_DT_MODES, SegmentationLoss
+from training.loss.losses import BOUNDARY_DT_MODES, MOD_CONTRAST_MODES, SegmentationLoss
 from training.dataset.benchmark_profiles import DATASET_IDS, MYOPSPP_DATASET
 from training.run_layout import RunLayout, is_final_checkpoint
 from training.trainer.trainer import Trainer, load_checkpoint, seed_everything
@@ -125,6 +125,7 @@ def build_parser():
     parser.add_argument("--empty-slice-fp-weight", type=float, default=0.0)
     parser.add_argument("--mod-aux-weight", type=float, default=0.0)
     parser.add_argument("--mod-contrast-weight", type=float, default=0.0)
+    parser.add_argument("--mod-contrast-mode", choices=MOD_CONTRAST_MODES, default="legacy_supcon")
     parser.add_argument(
         "--dice-class-weights",
         nargs="+",
@@ -314,6 +315,7 @@ def parse_args(argv=None):
             empty_slice_fp_weight=args.empty_slice_fp_weight,
             mod_aux_weight=args.mod_aux_weight,
             mod_contrast_weight=args.mod_contrast_weight,
+            mod_contrast_mode=args.mod_contrast_mode,
             pathology_reduction=args.pathology_reduction,
             negative_slice_handling=args.negative_slice_handling,
             masked_negative_slices=args.masked_negative_slices,
@@ -348,8 +350,9 @@ def model_config_from_args(args, merged):
     for key in ("decoder_channels", "skip_channels", "fused_channels", "n_skip", "cross_attention_heads", "classifier", "activation", "sspanet_gate",
                 "latent_dim", "fusion_version", "use_pos_enc", "sspanet_reduction",
                 "use_skip_gates", "use_film", "use_cross_attention",
+                "encoder_mode", "decoder_mode",
                 "bottleneck_fusion", "skip_fusion", "decoder_refinement",
-                "head_mode", "use_modality_aux"):
+                "head_mode", "use_modality_aux", "use_modality_contrast"):
         if key in section:
             config[key] = tuple(section[key]) if key == "decoder_channels" else section[key]
     config.ablation = args.ablation

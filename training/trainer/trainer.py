@@ -36,7 +36,8 @@ from training.optimization import (
     OPTIMIZATION_PROTOCOL, build_optimizer, build_scheduler, validate_optimization_checkpoint,
 )
 from training.models import validate_model_config, model_architecture, checkpoint_model_config
-from training.models.modules.decoder import NO_DECODER_REFINEMENT
+from training.models.backbones.resnet_v2 import SHARED_ENCODER
+from training.models.modules.decoder import NO_DECODER_REFINEMENT, SLIM_DECODER
 from training.models.modules.fusion import MEAN_SKIP_FUSION
 from training.models.modules.m2_plus import LEGACY_FUSION, SPATIAL_FUSION, STANDARD_BOTTLENECK
 from training.models.modules.sspanet import LEGACY_SSPA_GATE
@@ -228,7 +229,7 @@ def _validate_resume_loss_config(saved_args: dict, args, saved_version: int | No
                 "boundary_dt_region_weights", "boundary_dt_max_steps",
                 "boundary_dt_empty_val", "boundary_dt_empty_vals", "boundary_dt_margin", "boundary_dt_max_norm",
                 "boundary_dt_myo_fp_alpha", "norm_myo_dt_weight", "intra_myo_far_fp_weight",
-                "empty_slice_fp_weight", "mod_aux_weight", "mod_contrast_weight",
+                "empty_slice_fp_weight", "mod_aux_weight", "mod_contrast_weight", "mod_contrast_mode",
                 "dice_class_weights", "ce_class_weights"):
         defaults = {
             "dice_class_weights": None,
@@ -246,6 +247,7 @@ def _validate_resume_loss_config(saved_args: dict, args, saved_version: int | No
             "boundary_dt_empty_vals": None,
             "boundary_dt_margin": 0.0,
             "boundary_dt_max_norm": None,
+            "mod_contrast_mode": "legacy_supcon",
         }
         default = defaults.get(key, 0.0)
         previous, current = saved_args.get(key, default), getattr(args, key, default)
@@ -295,6 +297,8 @@ def _resume_model_config(config):
     normalized.setdefault("latent_dim", channels if fusion == LEGACY_FUSION else min(256, channels))
     normalized.setdefault("use_pos_enc", fusion == SPATIAL_FUSION)
     if lightweight:
+        normalized.setdefault("encoder_mode", SHARED_ENCODER)
+        normalized.setdefault("decoder_mode", SLIM_DECODER)
         normalized.setdefault("use_skip_gates", True)
         normalized.setdefault("use_film", True)
         normalized.setdefault("use_cross_attention", True)
@@ -303,6 +307,7 @@ def _resume_model_config(config):
         normalized.setdefault("decoder_refinement", NO_DECODER_REFINEMENT)
         normalized.setdefault("head_mode", "static")
         normalized.setdefault("use_modality_aux", False)
+        normalized.setdefault("use_modality_contrast", True)
     return normalized
 
 
@@ -604,6 +609,7 @@ def trainer_Myops(args, model, snapshot_path):
         empty_slice_fp_weight=getattr(args, "empty_slice_fp_weight", 0.0),
         mod_aux_weight=getattr(args, "mod_aux_weight", 0.0),
         mod_contrast_weight=getattr(args, "mod_contrast_weight", 0.0),
+        mod_contrast_mode=getattr(args, "mod_contrast_mode", "legacy_supcon"),
         dice_class_weights=getattr(args, "dice_class_weights", None),
         ce_class_weights=getattr(args, "ce_class_weights", None),
         pathology_reduction=getattr(args, "pathology_reduction", "positive"),

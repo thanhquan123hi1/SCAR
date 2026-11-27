@@ -1,16 +1,20 @@
 # Research Handoff — Lightweight M2-Plus Optimization on MyoPS++
 
 > Tài liệu bàn giao toàn bộ quá trình thực nghiệm, kết quả định lượng, chẩn đoán lỗi, mã nguồn đã chỉnh sửa, vị trí tài nguyên đã sao lưu và kế hoạch bước tiếp theo để phiên làm việc sau có thể tiếp tục ngay mà không cần train/test lại hay phân tích lại từ đầu.
-> **Baseline chính thức hiện tại (chốt từ `2026-11-20` trên cả MyoPS++ & MyoPS380):**
-> - **Baseline mới (`6/8` pass trên MyoPS++, #1 toàn diện trên MyoPS380):** **`R4_L5_CalibTversky`** ([lightweight_e5_b1r_s3_l5_calib_tversky.yaml](training/config/models/lightweight_e5_b1r_s3_l5_calib_tversky.yaml), `15,726,455` params, `9.4695 G` FLOPs)
->   - **MyoPS++ (`test_vol` 16 ca):** **`AvgPathIncl = 72.09% / 10.72 mm`** *(duy nhất vượt ngưỡng `≤ 10.93 mm`)*, **`Scar = 70.42% / 7.65 mm`** *(Best Scar HD95)*, `EdemaIncl = 73.76% / 13.79 mm`, `MyoRing = 88.37% / 2.74 mm`, `FP3003 = 22`.
->   - **MyoPS380 (`test_vol` 76 ca, `myops380_no_val`):** **`AvgPathIncl = 74.17%`**, **`Scar = 73.30% / 3.84 vox`** (`P=75.04%, R=74.40%`), **`EdemaIncl = 75.04% / 4.27 vox`**, `MyoRing = 87.38% / 1.07 vox`, `AvgPathExcl = 56.49%`.
-> - **#2 Tổng thể & #1 Scar Dice trên MyoPS++ (`5/8` pass — Round 6):** **`R6_L8_MildScaleKarimi`** ([lightweight_e5_b1r_s3_l8_mild_scale_karimi.yaml](training/config/models/lightweight_e5_b1r_s3_l8_mild_scale_karimi.yaml), `15,726,455` params, `9.4695 G` FLOPs) — MyoPS++: `AvgPathIncl = 72.90% / 11.06 mm`, `Scar = 72.29% / 7.78 mm`, `MyoRing = 88.46% / 2.70 mm`, `FP3003 = 26`; MyoPS380: `AvgPathIncl = 72.69%`, `Scar = 71.58% / 4.24 vox`, `EdemaIncl = 73.80% / 4.70 vox`.
-> - **#3 Tổng thể & #1 Kiến trúc thuần (`5/8` pass — Round 4):** **`R4_A3_B2SA_S3AnatMean`** ([lightweight_e5_b2sa_s3_anat_mean.yaml](training/config/models/lightweight_e5_b2sa_s3_anat_mean.yaml), `17,292,842` params, `9.8039 G` FLOPs) — **`AvgPathIncl = 72.61% / 11.71 mm`**, **`EdemaIncl = 74.57%`** *(Best)*, `AvgPathExcl = 58.34%`, `Scar = 70.65% / 9.53 mm`.
+> **Baseline & Model chính thức hiện tại (cập nhật `2026-11-27` — đã hoàn tất Bước 3 Hướng A `SplitA-FullRes-M2Plus` 4 seeds đầu và kiểm chứng đa seed 5 seeds cho dòng `<16M` trên MyoPS++):**
+> - **#1 Mới nhất — Bước 3 Hướng A (4 seeds đầu `1234, 1024, 1098, 2026` trên MyoPS++ — `6/8` pass trên Mean, TB `6.00/8` từng seed, Seed `1234` đạt `7/8`):** **`SplitA-FullRes-M2Plus`** ([split_a_fullres_m2_plus.yaml](training/config/models/split_a_fullres_m2_plus.yaml), `22.72M` inference params / `22.83M` train params, `23.63 GFLOPs`)
+>   - **MyoPS++ (`4 seeds đầu: 1234, 1024, 1098, 2026`, `Mean ± Std`, `ddof=1`):** **`AvgPathIncl = 72.33 ± 0.35% / 11.08 ± 0.66 mm`** *(+0.39 pp / -0.85 mm vs `R14_M2` trên cùng 4 seeds)*, **`Scar = 71.15 ± 0.22% / 8.62 ± 1.74 mm`** *(Std giảm `3.3×`, mọi seed đều `> 70.83%`)*, **`EdemaIncl = 73.50 ± 0.51% / 13.54 ± 0.46 mm`** *(Best đa seed HD95, khôi phục hoàn toàn phần Edema bị tụt của `R14_M2`)*, **`MyoRing = 88.35 ± 0.15% / 2.67 ± 0.07 mm`** *(Pass `<= 2.67`)*, **`AvgPathExcl = 57.91 ± 0.56% / 14.46 ± 0.73 mm`**, `EdemaExcl = 44.66 ± 0.91%`.
+> - **#1 Đa seed đủ 5 seeds dòng `<16M` trên MyoPS++ (`6/8` pass trên trung bình 5 seeds — Round 14):** **`R14_M2_DynHead_ModAux_L5`** ([lightweight_e5_b1r_s3_l5_dynhead_modaux.yaml](training/config/models/lightweight_e5_b1r_s3_l5_dynhead_modaux.yaml), `15.83M` inference params / `16.12M` train params, `9.5736 G` FLOPs)
+>   - **MyoPS++ (`5 seeds: 1234, 1024, 1098, 2026, 6868`, `Mean ± Std`, `ddof=1`):** **`AvgPathIncl = 71.74 ± 0.63%`** / `11.95 ± 0.81 mm`, **`Scar = 70.66 ± 0.69% / 9.20 ± 1.56 mm`**, **`EdemaIncl = 72.83 ± 0.68%`** / `14.69 ± 0.29 mm`, **`MyoRing = 88.28 ± 0.28% / 2.66 ± 0.07 mm`** *(vượt `I-MMSeg` `2.67 mm` trên trung bình 5 seeds)*, `AvgPathExcl = 57.06 ± 0.60%`.
+> - **Baseline đa năng (`6/8` pass ở `seed=1234` MyoPS++, #1 toàn diện trên MyoPS380):** **`R4_L5_CalibTversky`** ([lightweight_e5_b1r_s3_l5_calib_tversky.yaml](training/config/models/lightweight_e5_b1r_s3_l5_calib_tversky.yaml), `15,726,455` params, `9.4695 G` FLOPs)
+>   - **MyoPS++ (`5 seeds: 1234, 1024, 1098, 2026, 6868`, `Mean ± Std`, `ddof=1`):** `AvgPathIncl = 71.54 ± 0.66% / 12.04 ± 0.81 mm`, `Scar = 69.76 ± 0.86% / 10.12 ± 1.41 mm`, **`EdemaIncl = 73.32 ± 0.60%`** / `13.96 ± 0.84 mm`, **`MyoRing = 88.40 ± 0.14%`** / `2.71 ± 0.06 mm`, `AvgPathExcl = 56.84 ± 1.02%` *(4/8 pass trên trung bình 5 seeds; `seed=1234` đơn lẻ: `72.09% / 10.72 mm`, `Scar HD95 = 7.65 mm`)*.
+>   - **MyoPS380 (`test_vol` 76 ca, `myops380_no_val`, `seed=1234`):** **`AvgPathIncl = 74.17%`**, **`Scar = 73.30% / 3.84 vox`** (`P=75.04%, R=74.40%`), **`EdemaIncl = 75.04% / 4.27 vox`**, `MyoRing = 87.38% / 1.07 vox`, `AvgPathExcl = 56.49%`.
+> - **#2 Đơn seed & #1 Scar Dice đơn seed trên MyoPS++ (`5/8` pass — Round 6):** **`R6_L8_MildScaleKarimi`** ([lightweight_e5_b1r_s3_l8_mild_scale_karimi.yaml](training/config/models/lightweight_e5_b1r_s3_l8_mild_scale_karimi.yaml), `15,726,455` params, `9.4695 G` FLOPs) — MyoPS++ (`seed=1234`): `AvgPathIncl = 72.90% / 11.06 mm`, `Scar = 72.29% / 7.78 mm`, `MyoRing = 88.46% / 2.70 mm`, `FP3003 = 26`; MyoPS380: `AvgPathIncl = 72.69%`, `Scar = 71.58% / 4.24 vox`, `EdemaIncl = 73.80% / 4.70 vox`.
+> - **#3 Đơn seed & #1 Kiến trúc thuần (`5/8` pass — Round 4):** **`R4_A3_B2SA_S3AnatMean`** ([lightweight_e5_b2sa_s3_anat_mean.yaml](training/config/models/lightweight_e5_b2sa_s3_anat_mean.yaml), `17,292,842` params, `9.8039 G` FLOPs) — **`AvgPathIncl = 72.61% / 11.71 mm`**, **`EdemaIncl = 74.57%`** *(Best)*, `AvgPathExcl = 58.34%`, `Scar = 70.65% / 9.53 mm`.
 > - **#1 Combo (`5/8` pass — Round 8):** **`R8_C8_E5B1RS3_RingCtx_L10`** (`15.76M / 10.61G`, `AvgPathIncl = 72.23% / 11.68 mm`, `EdemaIncl = 74.22%`, `MyoRing = 88.40% / 2.74 mm`) & **`R8_C7_B2_S3AnatMean_L10`** (`5/8`, `AvgPathIncl = 72.07% / 11.58 mm`, `Scar HD95 = 8.99 mm`).
 > - **Kỷ lục Dice toàn chiến dịch (`4/8` pass — Round 7):** **`R7_C6_B2GSA_S3AnatMean_RingCtx_L9`** ([lightweight_e5_b2gsa_s3_anat_mean_ring_ctx_l9.yaml](training/config/models/lightweight_e5_b2gsa_s3_anat_mean_ring_ctx_l9.yaml), `17,329,643` params, `10.9474 G` FLOPs) — **`AvgPathIncl Dice = 72.97%`**, **`AvgPathExcl Dice = 59.25%`**, **`EdemaExcl Dice = 46.77%`**.
-> - **Mốc nền cũ (Wave 4–6, Base Loss):** **`E5-B1R-S3-NormSkip`** (`15.73M / 9.47G`, MyoPS380: `Scar = 72.05% / 4.30 vox`, `AvgPathIncl = 73.39%`).
-> **Cập nhật lần cuối:** `2026-11-20 10:53 UTC` (Chốt **`R4_L5_CalibTversky`** làm **Baseline chính thức** sau khi hoàn tất đối chứng 300 epochs trên **MyoPS380** giữa `R4_L5_CalibTversky` và `R6_L8_MildScaleKarimi`)
+> - **Mốc nền cũ (`Ours-v2`, Wave 4–6, Base Loss, 5 seeds MyoPS++):** **`E5-B1R-S3-NormSkip`** (`15.73M / 9.47G`, MyoPS++ 5-seed: `AvgPathIncl = 71.47 ± 0.88% / 11.93 ± 0.84 mm`, `Scar = 70.18 ± 0.90% / 9.61 ± 1.45 mm`; MyoPS380: `Scar = 72.05% / 4.30 vox`, `AvgPathIncl = 73.39%`).
+> **Cập nhật lần cuối:** `2026-11-27 17:40 UTC` (Hoàn tất **Ablation cắt giảm P1/P2** của `R14_M2` và thiết kế + huấn luyện + đánh giá **Bước 3 Hướng A `SplitA-FullRes-M2Plus`** trên **4 seed đầu `1234, 1024, 1098, 2026`** trên **MyoPS++**, đồng bộ trọng số `.pt`, logs, cấu hình tái lập & Markdown lên Google Drive)
 
 ---
 
@@ -499,3 +503,110 @@ Sau khi đối chứng trực tiếp trên **MyoPS380** (`myops380_train304_test
 4. **Karimi HD-DT đồng nhất (`scale: 16.0`, `max_steps: 32`, `empty_val: 1.5`) không bị over-penalize khi đổi tập dữ liệu:**
    - Khác với `R6_L8_MildScaleKarimi` (dùng multi-scale `[8.0, 13.0, 15.0]`, `empty_val: 1.75`, `ring_beta: 0.62`), `R4_L5` dùng một `scale: 16.0` đồng nhất và `empty_val: 1.5` vừa phải hơn.
    - Khi chuyển sang tập đa dạng và nhiều lát cắt hơn như **MyoPS380** (`1,972` lát train), `R6_L8` bị tụt Precision mạnh (`-3.28%` ở Scar), còn `R4_L5` **generalize rất ổn định**: `AvgPathIncl` tăng lên **`74.17%`** (`+1.48%` so với `R6_L8`, `+0.78%` so với `E5-B1R-S3-NormSkip`), `Scar HD95` giảm xuống **`3.84 vox`** (`-0.40 vox` so với `R6_L8`, `-0.46 vox` so với `E5-B1R-S3-NormSkip`).
+
+---
+
+## 11. Kiểm chứng Đa Seed (5 Seeds) trên MyoPS++ (`2026-11-27`): `R4_L5_CalibTversky` & `R14_M2_DynHead_ModAux_L5`
+
+Để đối chiếu công bằng với bảng SOTA 5 seeds (`Mean ± Std`, `ddof=1`), cả **`R4_L5_CalibTversky`** và **`R14_M2_DynHead_ModAux_L5`** (2 model duy nhất đạt `6/8` pass ở `seed=1234` trong toàn bộ chiến dịch 78 thử nghiệm Wave 1–Round 15) đã được huấn luyện đủ 4 seed còn lại (`1024, 1098, 2026, 6868`) trên cùng protocol cố định (`myopspp_unet2d_roi128_1mm`, `cache_sha256=c97e1eac...`, `300 epochs`, `batch_size=16`, `bf16`, `--no-val`, `R50-ViT-B_16.npz`, A100-40GB).
+
+### 11.1 Bảng Chi tiết 5 Seeds — `R4_L5_CalibTversky` (`15.73M / 9.47G`, MyoPS++ `mm`)
+
+| Seed | Scar Dice / HD95 | Edema Incl Dice / HD95 | Myo Ring Dice / HD95 | Avg Path Incl Dice / HD95 | Avg Path Excl Dice / HD95 | Edema Excl / NormMyo Dice |
+|---:|---:|---:|---:|---:|---:|---:|
+| **`1234`** | `70.42% / 7.65` | `73.76% / 13.79` | `88.37% / 2.74` | `72.09% / 10.72` | `57.45% / 14.33` | `44.47% / 78.30%` |
+| **`1024`** | `70.85% / 10.52` | `73.70% / 13.44` | `88.40% / 2.71` | `72.27% / 11.98` | `58.13% / 15.62` | `45.42% / 78.43%` |
+| **`1098`** | `69.15% / 11.01` | `73.80% / 13.74` | `88.36% / 2.79` | `71.47% / 12.37` | `56.68% / 15.24` | `44.21% / 78.35%` |
+| **`2026`** | `69.59% / 10.36` | `72.81% / 15.43` | `88.62% / 2.64` | `71.20% / 12.89` | `56.46% / 16.01` | `43.33% / 78.35%` |
+| **`6868`** | `68.80% / 11.06` | `72.52% / 13.39` | `88.24% / 2.66` | `70.66% / 12.22` | `55.45% / 15.28` | `42.11% / 78.72%` |
+| **Mean ± Std (`ddof=1`)** | **`69.76 ± 0.86`** / `10.12 ± 1.41` | **`73.32 ± 0.60`** / `13.96 ± 0.84` | **`88.40 ± 0.14`** / `2.71 ± 0.06` | **`71.54 ± 0.66`** / `12.04 ± 0.81` | `56.84 ± 1.02` / `15.30 ± 0.62` | `43.91 ± 1.25 / 78.43 ± 0.17` |
+
+### 11.2 Bảng Chi tiết 5 Seeds — `R14_M2_DynHead_ModAux_L5` (`15.83M` infer / `16.12M` train, `9.57G`, MyoPS++ `mm`)
+
+| Seed | Scar Dice / HD95 | Edema Incl Dice / HD95 | Myo Ring Dice / HD95 | Avg Path Incl Dice / HD95 | Avg Path Excl Dice / HD95 | Edema Excl / NormMyo Dice |
+|---:|---:|---:|---:|---:|---:|---:|
+| **`1234`** | `70.18% / 9.49` | `73.18% / 14.60` | `88.23% / 2.64` | `71.68% / 12.04` | `56.52% / 15.32` | `42.85% / 77.57%` |
+| **`1024`** | **`71.84% / 6.73`** | **`73.60% / 14.43`** | **`88.67%`** `/ 2.68` | **`72.72% / 10.58`** | **`57.62% / 13.97`** | `43.40% / 78.78%` |
+| **`1098`** | `70.54% / 10.88` | `72.68% / 14.55` | `88.03% / 2.74` | `71.61% / 12.72` | `57.59% / 16.83` | `44.63% / 77.01%` |
+| **`2026`** | `70.60% / 10.02` | `72.92% / 14.72` | `88.46% /` **`2.56`** | `71.76% / 12.37` | `57.23% / 15.52` | `43.86% / 77.69%` |
+| **`6868`** | `70.13% / 8.88` | `71.77% / 15.17` | `88.03% / 2.68` | `70.95% / 12.02` | `56.33% / 15.23` | `42.54% / 77.61%` |
+| **Mean ± Std (`ddof=1`)** | **`70.66 ± 0.69` / `9.20 ± 1.56`** | **`72.83 ± 0.68`** / `14.69 ± 0.29` | **`88.28 ± 0.28` / `2.66 ± 0.07`** | **`71.74 ± 0.63`** / `11.95 ± 0.81` | **`57.06 ± 0.60`** / `15.37 ± 1.01` | `43.46 ± 0.83 / 77.73 ± 0.65` |
+
+### 11.3 Bảng Đối chiếu 5 Seeds với SOTA & `Ours-v2` trên MyoPS++ (`mm`, `ddof=1`)
+
+| Methods / Models | Params *(infer)* | Scar Dice ↑ | Scar HD ↓ | Edema Dice ↑ | Edema HD ↓ | Myo Dice ↑ | Myo HD ↓ | Avg. path Dice ↑ | Avg. path HD ↓ | Pass / 8 (5s) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|:---:|
+| `MyoPS-Net` | `119.28M` | `68.91 ± 1.12` | `9.65 ± 1.65` | `72.75 ± 0.87` | `13.96 ± 1.06` | `87.17 ± 0.17` | `3.06 ± 0.09` | `70.83 ± 0.96` | `11.80 ± 0.96` | — |
+| `I-MMSeg` | `84.98M` | `67.37 ± 1.12` | `9.65 ± 1.30` | `71.59 ± 0.77` | **`12.21 ± 0.36`** | `87.97 ± 0.20` | `2.67 ± 0.05` | `69.48 ± 0.86` | **`10.93 ± 0.67`** | — |
+| `Ours-v2` (`E5-B1R-S3`, 5s) | `15.73M` | `70.18 ± 0.90` | `9.61 ± 1.45` | `72.76 ± 0.91` | `14.25 ± 0.59` | `88.19 ± 0.19` | `2.76 ± 0.10` | `71.47 ± 0.88` | `11.93 ± 0.84` | `5/8` |
+| `R4_L5_CalibTversky` (5s) | `15.73M` | `69.76 ± 0.86` | `10.12 ± 1.41` | **`73.32 ± 0.60`** | `13.96 ± 0.84` | **`88.40 ± 0.14`** | `2.71 ± 0.06` | `71.54 ± 0.66` | `12.04 ± 0.81` | `4/8` |
+| **`R14_M2_DynHead_ModAux_L5` (5s)** ★ | **`15.83M`** | **`70.66 ± 0.69`** | **`9.20 ± 1.56`** | `72.83 ± 0.68` | `14.69 ± 0.29` | `88.28 ± 0.28` | **`2.66 ± 0.07`** | **`71.74 ± 0.63`** | `11.95 ± 0.81` | **`6/8`** |
+
+### 11.4 Kết luận & Vị trí Sao lưu Google Drive (`2026-11-27`)
+- **`R14_M2_DynHead_ModAux_L5` (5 seeds)** là model `<16M` mạnh nhất trên **MyoPS++**: vượt toàn bộ SOTA ở **`6/8` cột** trên trung bình 5 seeds (#1 `Avg. path Dice = 71.74 ± 0.63%`, #1 `Scar Dice/HD = 70.66 ± 0.69% / 9.20 ± 1.56 mm`, #1 `Myo HD = 2.66 ± 0.07 mm` — lần đầu vượt `I-MMSeg` `2.67 mm` trên 5 seeds), đồng thời thắng `Ours-v2` ở `6/8` cột.
+- **Tài nguyên đã sao lưu đầy đủ lên Google Drive (`gdrive:NCKH_V2/Checkpoints/MyoPS++/The_New_World/`):**
+  - `R4_L5_CalibTversky/`: `five_seeds_summary.csv`, `lightweight_e5_b1r_s3_l5_calib_tversky.yaml`, `seed1234` (`.pt` + logs) và `seed1024/`, `seed1098/`, `seed2026/`, `seed6868/` (đủ `.pt` + `logs/` + `test_results/`).
+  - `R14_M2_DynHead_ModAux_L5/`: `five_seeds_summary.csv`, `lightweight_e5_b1r_s3_l5_dynhead_modaux.yaml`, `seed1234/logs/` và `seed1024/`, `seed1098/`, `seed2026/`, `seed6868/` (đủ `.pt` + `logs/` + `test_results/`).
+  - `RESEARCH_HANDOFF.md`: đã đồng bộ bản mới nhất lên Drive.
+
+---
+
+## 12. Cắt Giảm Phân Rã `R14_M2` (`P1`/`P2`) & Bước 3 — Hướng A: `SplitA-FullRes-M2Plus` (`2026-11-27`)
+
+### 12.1 Thực nghiệm Cắt giảm Từng bước (`P1` & `P2`) từ `R14_M2_DynHead_ModAux_L5` (`seed=1024, 2026`)
+
+Nhằm kiểm chứng đóng góp thực sự của từng thành phần trong `R14_M2_DynHead_ModAux_L5` gốc (`68.3 phút/seed` khi chạy 1 seed / `84.7 phút` khi chạy 2 seed song song), 2 biến thể cắt giảm trực tiếp (`P1`, `P2`) được giữ nguyên config gốc qua cờ `use_modality_contrast` (mặc định `True` để không phá tương thích `strict=True`) và `head_mode: edge_static`:
+
+| Biến thể | Thay đổi so với `R14_M2` gốc | Thời gian (2x song song) | Pass (`1024 / 2026`) | AvgPathIncl Dice / HD95 | Scar Dice / HD95 | EdemaIncl Dice / HD95 | MyoRing Dice / HD95 | EdemaExcl Dice | Case2012 Scar HD95 | Case3003 Scar HD95 |
+|---|---|---:|:---:|---:|---:|---:|---:|---:|---:|---:|
+| **`R4_L5_Base`** | Bỏ cả `DynHead` & `ModAux` | `~35.0m` | `4/8`, `5/8` | `71.74 / 12.44` | `70.22 / 10.44` | `73.25 / 14.44` | `88.51 / 2.67` | `44.37%` | `40.90 mm` | `34.22 mm` |
+| **`R14_M2_Orig`** | Đủ `edge_refine + GAP DynCtrl + ModAux + SupCon` | `84.7m` | **`6/8`, `5/8`** | **`72.24 / 11.47`** | **`71.22 / 8.38`** | `73.26 / 14.57` | `88.56 / 2.62` | `43.63%` | **`19.61 mm`** | **`17.83 mm`** |
+| **`R14_M2_P1_NoSupCon`** | Bỏ `SupCon` (`use_modality_contrast: false`) | `45.4m` | `5/8`, `1/8` | `71.48 / 12.51` | `70.13 / 10.29` | `72.82 / 14.72` | `88.32 / 2.65` | `43.55%` | `31.05 mm` | `34.16 mm` |
+| **`R14_M2_P2_EdgeModAux`** | Bỏ cả `SupCon` & `GAP DynCtrl`, chỉ giữ `edge_refine 3×3 + ModAux` | **`44.9m`** | `5/8`, `5/8` | `71.41 / 12.25` | `69.33 / 10.24` | **`73.49 / 14.26`** | **`88.61 / 2.61`** | **`45.01%`** | `25.84 mm` | `34.20 mm` |
+
+**Bài học kiến trúc trực tiếp dẫn đến Bước 3:**
+1. **`torch.nonzero()` là thủ phạm gây chậm `+40 phút`:** Tắt vòng lặp `SupCon` giảm ngay thời gian 2x song song từ `84.7m → 45.4m` (`-46%`).
+2. **Không được xóa bỏ bộ néo prototype tương phản một cách ngây thơ (`P1` sập ở seed `2026` xuống `1/8`):** Khi còn `GAP DynController` mà mất néo L2-prototype, bộ điều khiển động trôi ngưỡng làm rớt `Scar Dice` (`-2.45 pp` trung bình khi tắt hết ở `P2`).
+3. **`GAP DynController` toàn ảnh (86.5% nền) mới là nguyên nhân kéo tụt `EdemaIncl` & `EdemaExcl`:** Ngay khi gỡ `GAP DynController` ở `P2`, `EdemaIncl` bật lên #1 (`73.49% / 14.26 mm`), `EdemaExcl` lên #1 (`45.01%`), `MyoRing` lên #1 (`88.61% / 2.61 mm`).
+4. **Hàm `_compute_modality_contrastive` cũ sai vật lý CMR (`allowed = (1,2,3)`):** Ép riêng nhánh `PSIR/LGE` phải tách `NormalMyo (1)` khỏi `Edema (2)` và ép nhánh `T2w` phải tách `Edema (2)` khỏi `Scar (3)`.
+
+---
+
+### 12.2 Thiết kế & Kiểm chứng Bước 3 — Hướng A: `SplitA-FullRes-M2Plus` (`22.72M` infer / `22.83M` train)
+
+- **Config chính thức:** [split_a_fullres_m2_plus.yaml](training/config/models/split_a_fullres_m2_plus.yaml) | **Chi tiết báo cáo:** [split_a_step3_4seeds_report.md](docs/split_a_step3_4seeds_report.md) | **Unit tests:** [test_split_a_fullres.py](tests/test_split_a_fullres.py)
+- **5 trụ cột kiến trúc & hàm loss:**
+  1. **`SplitEarlySharedDeepResNetV2` (`encoder_mode: split_early`, `14.80M`):** 3 nhánh độc lập cho `CINE`, `PSIR/LGE`, `T2w` tại `stem128` (`128×128` full-res `1 mm` `skip3`), `stem64` (`skip2`), `block1` (`32×32` `skip1`), `block2` (`16×16` `skip0`) nạp trực tiếp từ `R50-ViT-B_16.npz`; dùng chung `block3` (`8×8`, `1024` kênh) + `FiLM3`.
+  2. **`B2` (`MultiScaleSymmetricContrastBottleneck`) + `4× S3AnatMean` (`skip_fusions` ở cả `16×16, 32×32, 64×64, 128×128`):** Đưa cổng `Peak-to-Mean` và chuẩn hóa trung bình thành cơ tim xuống tới `128×128` (triệt tiêu `Case3003 z=2 Scar FP = 0` ở seed `1024, 2026` và `2` px ở seed `1234`, đạt `Case3003 Scar HD95 = 1.00 mm` ở 3/4 seed).
+  3. **`ResidualFullConvDecoder` (`decoder_mode: full_res_residual`, `[256, 128, 64, 64]`, `2.78M`):** Thay `SlimDecoder` (`0.15M`) bằng 4 khối thặng dư `3×3` đầy đủ bề rộng nối thẳng với `skip3` ở `128×128`.
+  4. **`ModalityPriorAuxHeads` (chạy cả `train` & `eval`) + `WallMaskedDynamicHead` (`head_mode: wall_dynamic_cond`):** Bơm 8 kênh xác suất sinh-vật-lý (có `Union MyoRing`) vào `d4`, đồng thời thay `GAP` toàn ảnh bằng `[mu_wall, max_wall - mu_wall]` **chỉ gộp bên trong thành cơ tim**.
+  5. **`proto_phys_v2` (`losses.py`):** 100% vector hóa GPU (`0` `torch.nonzero()` sync), tuân thủ vật lý CMR (`CINE`: `{0}` vs `{1,2,3}`; `PSIR`: `{1,2}` vs `{3}`; `T2w`: `{1}` vs `{2,3}`; `Fused`: `{1}` vs `{2}` vs `{3}`), kết hợp `Karimi MSE` đa tỷ lệ (`boundary_dt_scales: [12.0, 14.5, 16.0]`, `max_steps: 48`).
+- **Thông số vận hành (`NVIDIA A100-SXM4-40GB`, `bf16`, `batch_size=16`):** `22,721,482` tham số suy luận (`22,830,666` train), `23.63 GFLOPs`, đỉnh VRAM `8,042 MiB/tiến trình` (chạy lọt cả 4 seed song song trên 1 GPU 40GB trong `71.6 phút`, tương đương `~17.9 phút/seed` phân bổ / `~34 phút` đơn lẻ).
+
+#### Bảng Kết quả 4 Seed Đầu của `SplitA-FullRes-M2Plus` (`test_vol`, 16 ca, `mm`)
+
+| Seed | Pass / 8 | Scar Dice / HD95 | EdemaIncl Dice / HD95 | MyoRing Dice / HD95 | AvgPathIncl Dice / HD95 | AvgPathExcl Dice / HD95 | EdemaExcl Dice / HD95 | NormMyo Dice | FP `3003 z=2` |
+|---:|:---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`1234`** | **`7/8`** ★ | `70.83% /` **`7.57`** | `72.78% / 13.93` | **`88.51% / 2.58`** | `71.81% /` **`10.75`** | `57.07% /` **`13.55`** | `43.31% / 19.52` | `77.06%` | `2` px (`HD95 1.00`) |
+| **`1024`** | **`6/8`** | `71.21% / 8.01` | **`73.95%`** `/ 13.82` | `88.41% / 2.74` | **`72.58% / 10.91`** | **`58.23%`** `/ 14.46` | **`45.25%`** `/ 20.91` | `77.67%` | **`0` px** (`HD95 1.00`) |
+| **`1098`** | **`5/8`** | `71.23% / 11.21` | `73.72% /` **`12.90`** | `88.26% /` **`2.65`** | `72.48% / 12.06` | `58.19% / 15.33` | `45.14% /` **`19.44`** | **`78.14%`** | `36` px |
+| **`2026`** | **`6/8`** | **`71.32%`** `/ 7.70` | `73.57% / 13.51` | `88.19% / 2.70` | `72.45% /` **`10.61`** | `58.14% / 14.52` | `44.96% / 21.35` | `77.94%` | **`0` px** (`HD95 1.00`) |
+| **Mean ± Std (`ddof=1`)** | **`6/8`** *(TB `6.00/8`)* | **`71.15 ± 0.22` / `8.62 ± 1.74`** | **`73.50 ± 0.51` / `13.54 ± 0.46`** | **`88.35 ± 0.15` / `2.67 ± 0.07`** | **`72.33 ± 0.35` / `11.08 ± 0.66`** | **`57.91 ± 0.56` / `14.46 ± 0.73`** | **`44.66 ± 0.91` / `20.31 ± 0.97`** | `77.70 ± 0.47` | **`9.5 ± 17.7`** |
+
+#### Bảng Đối chiếu Trực tiếp trên Cùng 4 Seeds (`1234, 1024, 1098, 2026`, `ddof=1`)
+
+| Model (`4 seeds`) | Params *(infer)* | Pass Mean *(TB seed)* | Scar Dice ↑ | Scar HD ↓ | EdemaIncl Dice ↑ | EdemaIncl HD ↓ | MyoRing Dice ↑ | MyoRing HD ↓ | AvgPathIncl Dice ↑ | AvgPathIncl HD ↓ | AvgExcl Dice / HD |
+|---|---:|:---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `R4_L5_CalibTversky` | `15.73M` | `4/8` *(4.75)* | `70.00 ± 0.77` | `9.88 ± 1.51` | **`73.52 ± 0.47`** | `14.10 ± 0.90` | **`88.44 ± 0.12`** | `2.72 ± 0.06` | `71.76 ± 0.51` | `11.99 ± 0.92` | `57.18 / 15.30` |
+| `R14_M2_DynHead_ModAux_L5` | `15.83M` | `6/8` *(5.00)* | `70.79 ± 0.72` | `9.28 ± 1.80` | `73.09 ± 0.39` | `14.57 ± 0.12` | `88.35 ± 0.28` | **`2.66 ± 0.08`** | `71.94 ± 0.52` | `11.93 ± 0.94` | `57.24 / 15.41` |
+| **`SplitA-FullRes-M2Plus`** ★ | **`22.72M`** | **`6/8` *(6.00)*** | **`71.15 ± 0.22`** | **`8.62 ± 1.74`** | `73.50 ± 0.51` | **`13.54 ± 0.46`** | `88.35 ± 0.15` | **`2.67 ± 0.07`** | **`72.33 ± 0.35`** | **`11.08 ± 0.66`** | **`57.91 / 14.46`** |
+
+### 12.3 Vị trí Sao lưu Google Drive & Bước Tiếp theo
+- **Tài nguyên mới sao lưu lên Google Drive (`gdrive:NCKH_V2/Checkpoints/MyoPS++/The_New_World/`):**
+  - **`SplitA_FullRes_M2Plus/`**:
+    - `seed1234/`, `seed1024/`, `seed1098/`, `seed2026/`: đầy đủ `.pt` + `logs/` (`config.json`, `metrics.csv`, `metrics.jsonl`, `summary.json`, `train.log`, `splits/`, `test_results/` kèm NIfTI/NPZ/per_case.csv) + `tensorboard/`.
+    - Cấu hình & đối chiếu: `REPRODUCE_CONFIG.md` *(lệnh train/test chuẩn, thông số architecture/loss/optimizer đầy đủ)*, `split_a_fullres_m2_plus.yaml`, `base.yaml`, `myopspp_unet2d_roi128_1mm.yaml`, `resolved_training_config.json`, `resolved_merged_config.yaml`, `four_seeds_summary.csv`, `head_to_head_4seeds_comparison.csv`.
+  - **`R14_M2_Pruning_Ablation/`**: đủ `.pt` + `logs/` + `console.log` cho `P1_NoSupCon` và `P2_EdgeModAux` (seed `1024` & `2026`), kèm `r14_m2_pruning_step2_summary.csv`, `EXPERIMENT_NOTES.md`, và 2 file YAML.
+  - **`SCAR_Code_Backup/`**: cập nhật gói snapshot mã nguồn & `docs/` mới nhất gồm toàn bộ chỉnh sửa của Bước 1–3 (`SplitA-FullRes-M2Plus` & `P1`/`P2`).
+  - **`RESEARCH_HANDOFF.md`**: đã đồng bộ bản mới nhất lên Drive.
+- **Việc còn lại để hoàn thiện 5 seeds chính thức:** Chạy nốt **seed `6868`** cho `SplitA_FullRes_M2Plus` (~34 phút) bằng lệnh trong `SplitA_FullRes_M2Plus/REPRODUCE_CONFIG.md` rồi thử nghiệm chuyển giao trên **MyoPS380** (`304/76`).

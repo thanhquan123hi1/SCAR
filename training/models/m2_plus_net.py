@@ -11,7 +11,14 @@ import torch
 from torch import nn
 import torch.nn.functional as F
 
-from training.models.backbones.resnet_v2 import ResNetV2, SharedResNetV2
+from training.models.backbones.resnet_v2 import (
+    ResNetV2,
+    SharedResNetV2,
+    SplitEarlySharedDeepResNetV2,
+    SHARED_ENCODER,
+    SPLIT_EARLY_ENCODER,
+    ENCODER_MODES,
+)
 from training.models.modules.decoder import (
     DecoderCup,
     SegmentationHead,
@@ -21,7 +28,14 @@ from training.models.modules.decoder import (
     RawModalHDRRefinement,
     AnatRingContextRefinement,
     DynamicSliceConditionedHead,
+    EdgeRefinedStaticHead,
+    WallMaskedDynamicHead,
+    ResidualFullConvDecoderBlock,
     ModalityAuxSupervisionHeads,
+    ModalityPriorAuxHeads,
+    SLIM_DECODER,
+    FULL_RES_RESIDUAL_DECODER,
+    DECODER_MODES,
     NO_DECODER_REFINEMENT,
     BOUNDARY_DECODER_REFINEMENT,
     WIDE_RES_FPN_DECODER_REFINEMENT,
@@ -31,6 +45,8 @@ from training.models.modules.decoder import (
     DECODER_REFINEMENT_MODES,
     STATIC_HEAD,
     DYNAMIC_COND_HEAD,
+    EDGE_STATIC_HEAD,
+    WALL_DYNAMIC_COND_HEAD,
     HEAD_MODES,
 )
 from training.models.modules.fusion import (
@@ -108,11 +124,14 @@ def get_lightweight_config() -> ConfigDict:
     config.use_skip_gates = True
     config.use_film = True
     config.use_cross_attention = True
+    config.encoder_mode = SHARED_ENCODER
+    config.decoder_mode = SLIM_DECODER
     config.bottleneck_fusion = STANDARD_BOTTLENECK
     config.skip_fusion = MEAN_SKIP_FUSION
     config.decoder_refinement = NO_DECODER_REFINEMENT
     config.head_mode = STATIC_HEAD
     config.use_modality_aux = False
+    config.use_modality_contrast = True
     config.n_skip = 3
     config.n_classes = 4
     config.ablation = "LIGHTWEIGHT_M2_PLUS"
@@ -531,6 +550,12 @@ class LightweightM2PlusNet(M2PlusNet):
         self.config.use_skip_gates = bool(self.config.get("use_skip_gates", True))
         self.config.use_film = bool(self.config.get("use_film", True))
         self.config.use_cross_attention = bool(self.config.get("use_cross_attention", True))
+        encoder_mode = self.config.get("encoder_mode", SHARED_ENCODER)
+        if encoder_mode not in ENCODER_MODES:
+            raise ValueError(f"Unknown encoder_mode {encoder_mode!r}; expected {ENCODER_MODES}")
+        decoder_mode = self.config.get("decoder_mode", SLIM_DECODER)
+        if decoder_mode not in DECODER_MODES:
+            raise ValueError(f"Unknown decoder_mode {decoder_mode!r}; expected {DECODER_MODES}")
         bottleneck_fusion = self.config.get("bottleneck_fusion", STANDARD_BOTTLENECK)
         if bottleneck_fusion not in BOTTLENECK_FUSION_MODES:
             raise ValueError(f"Unknown bottleneck_fusion {bottleneck_fusion!r}; expected {BOTTLENECK_FUSION_MODES}")
@@ -544,30 +569,45 @@ class LightweightM2PlusNet(M2PlusNet):
         if head_mode not in HEAD_MODES:
             raise ValueError(f"Unknown head_mode {head_mode!r}; expected {HEAD_MODES}")
         use_modality_aux = bool(self.config.get("use_modality_aux", False))
+        use_modality_contrast = bool(self.config.get("use_modality_contrast", True))
+        self.config.encoder_mode = encoder_mode
+        self.config.decoder_mode = decoder_mode
         self.config.bottleneck_fusion = bottleneck_fusion
         self.config.skip_fusion = skip_fusion_mode
         self.config.decoder_refinement = decoder_refinement
         self.config.head_mode = head_mode
         self.config.use_modality_aux = use_modality_aux
+        self.config.use_modality_contrast = use_modality_contrast
         self.config.sspanet_gate = sspa_gate
         self.config.sspanet_reduction = sspa_reduction
 
         self.use_skip_gates = self.config.use_skip_gates
         self.use_film = self.config.use_film
         self.use_cross_attention = self.config.use_cross_attention
+        self.encoder_mode = encoder_mode
+        self.decoder_mode = decoder_mode
         self.bottleneck_fusion = bottleneck_fusion
         self.skip_fusion_mode = skip_fusion_mode
         self.decoder_refinement_mode = decoder_refinement
         self.head_mode = head_mode
         self.use_modality_aux = use_modality_aux
+        self.use_modality_contrast = use_modality_contrast
 
-        # 1. Shared ResNetV2 backbone with 3 independent 1-channel stems and optional FiLM adapters
-        self.encoder = SharedResNetV2(
-            block_units=num_layers,
-            width_factor=width_factor,
-            gradient_checkpointing=grad_ckpt,
-            use_film=self.use_film,
-        )
+        # 1. ResNetV2 backbone: SharedResNetV2 (default) or SplitEarlySharedDeepResNetV2 (Direction A)
+        if self.encoder_mode == SPLIT_EARLY_ENCODER:
+            self.encoder = SplitEarlySharedDeepResNetV2(
+                block_units=num_layers,
+                width_factor=width_factor,
+                gradient_checkpointing=grad_ckpt,
+                use_film=self.use_film,
+            )
+        else:
+            self.encoder = SharedResNetV2(
+                block_units=num_layers,
+                width_factor=width_factor,
+                gradient_checkpointing=grad_ckpt,
+                use_film=self.use_film,
+            )
 
         # 2. OptimizedSSPANet (or Identity) bottleneck blocks for CINE, PSIR/LGE, and T2W
         if sspa_gate == IDENTITY_SSPA_GATE:
@@ -642,12 +682,14 @@ class LightweightM2PlusNet(M2PlusNet):
             )
         self.cross_fusion = self.cross_attention
 
-        # 4. Skip Fusion (uniform mean, TriModalSkipFusion, SpatialResidualSkipFusion, or NormalizedContrastSkipFusion)
+        # 4. Skip Fusion (3 skips for shared encoder, 4 skips including full-res 128x128 for split_early)
         skip0_ch = 8 * w
         skip1_ch = 4 * w
         skip2_ch = w
+        skip3_ch = self.encoder.fullres_skip_channels if self.encoder_mode == SPLIT_EARLY_ENCODER else 0
+        self.skip3_ch = skip3_ch
         dec_ch = getattr(self.config, "decoder_channels", (128, 64, 32, 32) if width_factor == 1.0 else (64, 32, 16, 16))
-        skip_channels_tuple = (skip0_ch, skip1_ch, skip2_ch)
+        skip_channels_tuple = (skip0_ch, skip1_ch, skip2_ch, skip3_ch) if skip3_ch > 0 else (skip0_ch, skip1_ch, skip2_ch)
         skip_fusion_builders = {
             SPATIAL_RESIDUAL_SKIP_FUSION: SpatialResidualSkipFusion,
             NORM_CONTRAST_SKIP_FUSION: NormalizedContrastSkipFusion,
@@ -684,16 +726,28 @@ class LightweightM2PlusNet(M2PlusNet):
                 gate_channels=dec_ch[1],
                 inter_channels=max(skip2_ch // 16, 16),
             )
+            self.gate_skip3 = (
+                SSPA_AttentionGate(
+                    in_channels=skip3_ch,
+                    gate_channels=dec_ch[2],
+                    inter_channels=max(skip3_ch // 4, 16),
+                )
+                if skip3_ch > 0
+                else None
+            )
         else:
             self.gate_skip0 = None
             self.gate_skip1 = None
             self.gate_skip2 = None
+            self.gate_skip3 = None
 
-        # 5. Progressive Slim Decoder
-        self.dec1 = SlimDecoderBlock(in_channels=fused_channels, skip_channels=skip0_ch, out_channels=dec_ch[0])
-        self.dec2 = SlimDecoderBlock(in_channels=dec_ch[0], skip_channels=skip1_ch, out_channels=dec_ch[1])
-        self.dec3 = SlimDecoderBlock(in_channels=dec_ch[1], skip_channels=skip2_ch, out_channels=dec_ch[2])
-        self.dec4 = SlimDecoderBlock(in_channels=dec_ch[2], skip_channels=0, out_channels=dec_ch[3])
+        # 5. Progressive Decoder: SlimDecoderBlock (default) or ResidualFullConvDecoderBlock (Direction A)
+        dec_cls = ResidualFullConvDecoderBlock if self.decoder_mode == FULL_RES_RESIDUAL_DECODER else SlimDecoderBlock
+        dec4_skip_ch = skip3_ch if self.decoder_mode == FULL_RES_RESIDUAL_DECODER else 0
+        self.dec1 = dec_cls(in_channels=fused_channels, skip_channels=skip0_ch, out_channels=dec_ch[0])
+        self.dec2 = dec_cls(in_channels=dec_ch[0], skip_channels=skip1_ch, out_channels=dec_ch[1])
+        self.dec3 = dec_cls(in_channels=dec_ch[1], skip_channels=skip2_ch, out_channels=dec_ch[2])
+        self.dec4 = dec_cls(in_channels=dec_ch[2], skip_channels=dec4_skip_ch, out_channels=dec_ch[3])
         self.decoder = nn.ModuleList([self.dec1, self.dec2, self.dec3, self.dec4])
         self.boundary_refine = None
         self.wide_res_fpn = None
@@ -714,26 +768,44 @@ class LightweightM2PlusNet(M2PlusNet):
         elif self.decoder_refinement_mode == ANAT_RING_CONTEXT_DECODER_REFINEMENT:
             self.anat_ring_ctx = AnatRingContextRefinement(dec_ch[3])
 
-        # 6. Final Segmentation Head (static or slice-conditioned dynamic head)
+        # 6. Final Segmentation Head (static, edge_static, dynamic_cond, or wall_dynamic_cond)
         self.head = nn.Conv2d(dec_ch[3], self.num_classes, kernel_size=1)
         self.segmentation_head = self.head
-        self.dynamic_head = (
-            DynamicSliceConditionedHead(
+        if self.head_mode == DYNAMIC_COND_HEAD:
+            self.dynamic_head = DynamicSliceConditionedHead(
                 in_channels=dec_ch[3],
                 num_classes=self.num_classes,
                 context_channels=(fused_channels, skip0_ch, skip1_ch, skip2_ch),
             )
-            if self.head_mode == DYNAMIC_COND_HEAD
-            else None
-        )
-        self.mod_aux = (
-            ModalityAuxSupervisionHeads(
-                skip_channels=skip_channels_tuple,
+        elif self.head_mode == WALL_DYNAMIC_COND_HEAD:
+            self.dynamic_head = WallMaskedDynamicHead(
+                in_channels=dec_ch[3],
+                num_classes=self.num_classes,
+                context_channels=(fused_channels, dec_ch[0], dec_ch[1], dec_ch[2]),
+            )
+        elif self.head_mode == EDGE_STATIC_HEAD:
+            self.dynamic_head = EdgeRefinedStaticHead(
+                in_channels=dec_ch[3],
                 num_classes=self.num_classes,
             )
-            if self.use_modality_aux
-            else None
-        )
+        else:
+            self.dynamic_head = None
+
+        if self.use_modality_aux:
+            if self.decoder_mode == FULL_RES_RESIDUAL_DECODER:
+                self.mod_aux = ModalityPriorAuxHeads(
+                    skip_channels=skip_channels_tuple,
+                    dec_channels=tuple(dec_ch),
+                    use_contrast=self.use_modality_contrast,
+                )
+            else:
+                self.mod_aux = ModalityAuxSupervisionHeads(
+                    skip_channels=(skip0_ch, skip1_ch, skip2_ch),
+                    num_classes=self.num_classes,
+                    use_contrast=self.use_modality_contrast,
+                )
+        else:
+            self.mod_aux = None
 
         if zero_head:
             nn.init.zeros_(self.head.weight)
@@ -809,16 +881,21 @@ class LightweightM2PlusNet(M2PlusNet):
         fused = self.cross_attention(att_cine, att_psir, att_t2w)
 
         # 4. Multi-modal skip connections: combine CINE anatomy with PSIR scar and T2w edema
+        skip3 = None
         if self.skip_fusions is not None:
             skip0 = self.skip_fusions[0](skips_cine[0], skips_psir[0], skips_t2w[0])
             skip1 = self.skip_fusions[1](skips_cine[1], skips_psir[1], skips_t2w[1])
             skip2 = self.skip_fusions[2](skips_cine[2], skips_psir[2], skips_t2w[2])
+            if self.skip3_ch > 0 and len(self.skip_fusions) >= 4:
+                skip3 = self.skip_fusions[3](skips_cine[3], skips_psir[3], skips_t2w[3])
         else:
             skip0 = (skips_cine[0] + skips_psir[0] + skips_t2w[0]) / 3.0
             skip1 = (skips_cine[1] + skips_psir[1] + skips_t2w[1]) / 3.0
             skip2 = (skips_cine[2] + skips_psir[2] + skips_t2w[2]) / 3.0
+            if self.skip3_ch > 0 and len(skips_cine) >= 4:
+                skip3 = (skips_cine[3] + skips_psir[3] + skips_t2w[3]) / 3.0
 
-        # 5. Progressive Slim Decoder with optional SSPA Skip Attention Gates (thoracic noise filtering)
+        # 5. Progressive Decoder with optional SSPA Skip Attention Gates (thoracic noise filtering)
         # Stage 1: H/16 -> H/8, skip0
         gated_skip0 = self.gate_skip0(skip0, g=fused) if self.use_skip_gates else skip0
         d1 = self.dec1(fused, gated_skip0)
@@ -837,8 +914,12 @@ class LightweightM2PlusNet(M2PlusNet):
         if self.wide_res_fpn is not None:
             d3 = self.wide_res_fpn.refine_stage3(d3, gated_skip2)
 
-        # Stage 4: H/2 -> H
-        d4 = self.dec4(d3)
+        # Stage 4: H/2 -> H (optionally fused with full-resolution skip3 @ H x W)
+        if skip3 is not None and getattr(self.dec4, "proj_skip", None) is not None:
+            gated_skip3 = self.gate_skip3(skip3, g=d3) if (self.use_skip_gates and self.gate_skip3 is not None) else skip3
+            d4 = self.dec4(d3, gated_skip3)
+        else:
+            d4 = self.dec4(d3)
         if d4.shape[2:] != (target_h, target_w):
             d4 = F.interpolate(d4, size=(target_h, target_w), mode="bilinear", align_corners=False)
 
@@ -853,15 +934,26 @@ class LightweightM2PlusNet(M2PlusNet):
         if self.anat_ring_ctx is not None:
             d4 = self.anat_ring_ctx(d4, cine)
 
+        wall_mask = None
+        mod_aux_out = None
+        if isinstance(self.mod_aux, ModalityPriorAuxHeads):
+            d4, wall_mask, mod_aux_out = self.mod_aux.forward_with_prior(
+                d4, skips_cine, skips_psir, skips_t2w, d2, d3, (target_h, target_w)
+            )
+
         # 6. Final Segmentation Head
-        if self.dynamic_head is not None:
+        if self.head_mode == WALL_DYNAMIC_COND_HEAD and self.dynamic_head is not None:
+            logits = self.dynamic_head(d4, self.head, (fused, d1, d2, d3), wall_mask=wall_mask)
+        elif self.dynamic_head is not None:
             logits = self.dynamic_head(d4, self.head, (fused, skip0, skip1, skip2))
         else:
             logits = self.head(d4)
         if self.training and self.mod_aux is not None:
+            if mod_aux_out is None:
+                mod_aux_out = self.mod_aux(skips_cine, skips_psir, skips_t2w, (target_h, target_w))
             return {
                 "logits": logits,
-                "mod_aux": self.mod_aux(skips_cine, skips_psir, skips_t2w, (target_h, target_w)),
+                "mod_aux": mod_aux_out,
             }
         return logits
 

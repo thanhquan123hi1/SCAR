@@ -61,6 +61,7 @@ YAML_KEY_TO_DEST: dict[str, str] = {
     "loss.empty_slice_fp_weight": "empty_slice_fp_weight",
     "loss.mod_aux_weight": "mod_aux_weight",
     "loss.mod_contrast_weight": "mod_contrast_weight",
+    "loss.mod_contrast_mode": "mod_contrast_mode",
     "loss.dice_class_weights": "dice_class_weights",
     "loss.dice_normalization": "dice_normalization",
     "loss.ce_class_weights": "ce_class_weights",
@@ -133,8 +134,9 @@ MODEL_KEYS = {
     "model.sspanet_gate", "model.sspanet_reduction", "model.latent_dim",
     "model.fusion_version", "model.use_pos_enc",
     "model.use_skip_gates", "model.use_film", "model.use_cross_attention",
+    "model.encoder_mode", "model.decoder_mode",
     "model.bottleneck_fusion", "model.skip_fusion", "model.decoder_refinement",
-    "model.head_mode", "model.use_modality_aux",
+    "model.head_mode", "model.use_modality_aux", "model.use_modality_contrast",
 }
 
 
